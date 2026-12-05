@@ -12,7 +12,8 @@ chain into complete pipelines you can wire up in the app.
 Each example is written against the plugin boundary itself, the C header
 `speculor/plugin.h`: every function in an example fills a slot of `SpcPlugin`,
 and every call to the engine goes through the `SpcHost` the engine hands the
-plugin. They need **SDK 0.58.0** or later (plugin ABI 58).
+plugin. They need **SDK 1.0.0** or later (plugin ABI 1), and a plugin built
+with it loads in Speculor 0.32.0 and later.
 
 ## Quick Start
 

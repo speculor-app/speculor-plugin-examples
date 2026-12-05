@@ -34,4 +34,4 @@ The built plugin lands in `build/` as `my_plugin.so` / `my_plugin.dll`. Drop it 
 
 **A conformance test, in the same project.** `conformance_runner.cpp` loads the built plugin through its exported `spc_plugin` and checks it answers the ABI honestly. Keep it: it is the cheapest possible check that your plugin is loadable, and it costs one file. It proves nothing about whether your filter is *correct* — for that, drive the plugin with `FakeHost` and assert on what `process()` produces.
 
-The template needs SDK 0.58.0 or later.
+The template needs SDK 1.0.0 or later.

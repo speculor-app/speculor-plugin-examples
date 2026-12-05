@@ -18,7 +18,7 @@ into runnable pipelines (see README). Each one is written against the plugin
 boundary itself, `speculor/plugin.h`, so a reader can match every function in
 it to a slot of `SpcPlugin`. Built against the
 [Speculor SDK bundle](https://github.com/speculor-app/speculor-sdk-dist/releases)
-(source: private `speculor-sdk`), **SDK 0.58.0** or later (plugin ABI 58).
+(source: private `speculor-sdk`), **SDK 1.0.0** or later (plugin ABI 1).
 
 ## Directory Structure
 
