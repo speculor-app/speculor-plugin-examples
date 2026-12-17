@@ -11,6 +11,7 @@
 
 #include <bgs/WeightedMovingVariance/WeightedMovingVariance.hpp>
 #include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
 
 #ifdef SPC_HAS_VULKAN
 #include "wmv_gpu_pipeline.h"
@@ -93,10 +94,13 @@ struct WmvBgsState
     cv::Mat fg_mask;
     SpcFrame output_frame{};
 
-    // cached detection mask
+    // a BGR frame, in the order spclib weighs a colour frame's channels
+    cv::Mat rgb_image;
+    // cached detection mask, one byte a pixel
     cv::Mat cached_mask;
     cv::Mat empty_mask;
     bool has_cached_mask = false;
+    bool mask_size_warned = false;
 
 #ifdef SPC_HAS_VULKAN
     std::shared_ptr<spc::gpu::VulkanContext> vk_ctx;   // the lent device, held until stop()
@@ -118,9 +122,43 @@ static void apply_params(WmvBgsState* s)
     wp.set_threshold(p.threshold);
     wp.set_enable_weight(p.enable_weight != 0);
     wp.set_enable_threshold(p.enable_threshold != 0);
-    wp.set_weights(0, p.weight1);
-    wp.set_weights(1, p.weight2);
-    wp.set_weights(2, p.weight3);
+    // with Enable Weight off the three frames weigh alike, as on the GPU path
+    wp.set_weights(0, p.enable_weight ? p.weight1 : 1.0f / 3.0f);
+    wp.set_weights(1, p.enable_weight ? p.weight2 : 1.0f / 3.0f);
+    wp.set_weights(2, p.enable_weight ? p.weight3 : 1.0f / 3.0f);
+}
+
+// Keeps the detect mask as one byte a pixel, what both paths read: a colour
+// mask is turned grey, and a mask of any other format is not kept.
+static void cache_detect_mask(WmvBgsState* s, const SpcFrame* mask_frame)
+{
+    int code = -1;
+    switch (mask_frame->format) {
+    case SPC_PIXEL_FORMAT_GRAY8:  break;
+    case SPC_PIXEL_FORMAT_RGB24:  code = cv::COLOR_RGB2GRAY;  break;
+    case SPC_PIXEL_FORMAT_BGR24:  code = cv::COLOR_BGR2GRAY;  break;
+    case SPC_PIXEL_FORMAT_RGBA32: code = cv::COLOR_RGBA2GRAY; break;
+    default: return;
+    }
+    const cv::Mat mask = spc::frame_to_mat(mask_frame, spc::cv_type_for_format(mask_frame->format));
+    if (code < 0) mask.copyTo(s->cached_mask);
+    else cv::cvtColor(mask, s->cached_mask, code);
+    s->has_cached_mask = true;
+}
+
+// The detect mask for a frame of w x h: none when the cached one has another
+// size, as both paths read it at the frame's offsets.
+static const cv::Mat& detect_mask_for(WmvBgsState* s, uint32_t w, uint32_t h)
+{
+    if (!s->has_cached_mask) return s->empty_mask;
+    if (s->cached_mask.cols == static_cast<int>(w) && s->cached_mask.rows == static_cast<int>(h))
+        return s->cached_mask;
+    if (!s->mask_size_warned) {
+        SPC_LOG_WARN(&s->log, "WMV BGS: the detect mask is %dx%d but the frames are %ux%u: it is not used",
+                     s->cached_mask.cols, s->cached_mask.rows, w, h);
+        s->mask_size_warned = true;
+    }
+    return s->empty_mask;
 }
 
 static SpcPluginInstance* start(SpcHost* host, const SpcValue* values)
@@ -207,26 +245,26 @@ static int process(SpcPluginInstance* instance, SpcStep* step)
     SpcFrame* in_frame = inputs[IN_IMAGE].frame;
     int cv_type = spc::cv_type_for_format(in_frame->format);
     if (cv_type < 0) return SPC_FAILED;
+    // spclib reads a channel wider than a byte as 16-bit
+    if (CV_MAT_DEPTH(cv_type) == CV_32F) return SPC_FAILED;
 
     auto w = static_cast<uint32_t>(in_frame->width);
     auto h = static_cast<uint32_t>(in_frame->height);
 
     if (inputs[IN_MASK].type == SPC_DATA_FRAME && inputs[IN_MASK].frame)
-    {
-        const SpcFrame* mask_frame = inputs[IN_MASK].frame;
-        cv::Mat temp_mask(static_cast<int>(mask_frame->height),
-                          static_cast<int>(mask_frame->width),
-                          CV_8UC1, mask_frame->data,
-                          static_cast<size_t>(mask_frame->stride));
-        temp_mask.copyTo(s->cached_mask);
-        s->has_cached_mask = true;
-    }
+        cache_detect_mask(s, inputs[IN_MASK].frame);
 
     s->input_image = cv::Mat(static_cast<int>(in_frame->height),
                              static_cast<int>(in_frame->width),
                              cv_type, in_frame->data,
                              static_cast<size_t>(in_frame->stride));
-    const cv::Mat& detect_mask = s->has_cached_mask ? s->cached_mask : s->empty_mask;
+    // spclib weighs a colour frame's channels as red, green and blue
+    if (in_frame->format == SPC_PIXEL_FORMAT_BGR24)
+    {
+        cv::cvtColor(s->input_image, s->rgb_image, cv::COLOR_BGR2RGB);
+        s->input_image = s->rgb_image;
+    }
+    const cv::Mat& detect_mask = detect_mask_for(s, w, h);
 
     SpcFrame* out = host->frame(host, OUT_MASK, w, h, SPC_PIXEL_FORMAT_GRAY8);
     if (out)
@@ -329,17 +367,8 @@ static int record_gpu(SpcPluginInstance* instance, SpcStep* step, SpcGpuPass* pa
     auto w = static_cast<uint32_t>(in_frame->width);
     auto h = static_cast<uint32_t>(in_frame->height);
 
-    if (inputs[IN_MASK].type == SPC_DATA_FRAME && inputs[IN_MASK].frame) {
-        const SpcFrame* mask_frame = inputs[IN_MASK].frame;
-        if (mask_frame->format == SPC_PIXEL_FORMAT_GRAY8) {
-            cv::Mat temp_mask(static_cast<int>(mask_frame->height),
-                              static_cast<int>(mask_frame->width),
-                              CV_8UC1, mask_frame->data,
-                              static_cast<size_t>(mask_frame->stride));
-            temp_mask.copyTo(s->cached_mask);
-            s->has_cached_mask = true;
-        }
-    }
+    if (inputs[IN_MASK].type == SPC_DATA_FRAME && inputs[IN_MASK].frame)
+        cache_detect_mask(s, inputs[IN_MASK].frame);
 
     int num_channels = (in_frame->format == SPC_PIXEL_FORMAT_GRAY8 ||
                         in_frame->format == SPC_PIXEL_FORMAT_GRAY16) ? 1 : 3;
@@ -348,7 +377,7 @@ static int record_gpu(SpcPluginInstance* instance, SpcStep* step, SpcGpuPass* pa
                     in_frame->format == SPC_PIXEL_FORMAT_RGB24);
     if (!is_8bit || num_channels > 3) return SPC_FAILED;
 
-    if (!s->vk_pipeline.prepare(*s->vk_ctx, w, h, num_channels)) return SPC_FAILED;
+    if (!s->vk_pipeline.prepare(*s->vk_ctx, w, h, num_channels, pass)) return SPC_FAILED;
 
     // A GPU-resident input is read where it is. spc::gpu::buffer_from_host is
     // a convenience over host->gpu_buffer(host, gpu_handle, &buffer): the
@@ -369,10 +398,12 @@ static int record_gpu(SpcPluginInstance* instance, SpcStep* step, SpcGpuPass* pa
     pc.weight2 = p.enable_weight ? p.weight2 : (1.0f / 3.0f);
     pc.weight3 = p.enable_weight ? p.weight3 : (1.0f / 3.0f);
     pc.threshold_sq = p.enable_threshold ? (p.threshold * p.threshold) : 0.0f;
-    pc.has_mask = s->has_cached_mask ? 1 : 0;
+    pc.blue_first = in_frame->format == SPC_PIXEL_FORMAT_BGR24 ? 1 : 0;
 
-    const uint8_t* mask_in_ptr = s->has_cached_mask ? s->cached_mask.data : nullptr;
-    int det_mask_stride = s->has_cached_mask ? static_cast<int>(s->cached_mask.step[0]) : 0;
+    const cv::Mat& detect_mask = detect_mask_for(s, w, h);
+    pc.has_mask = detect_mask.empty() ? 0 : 1;
+    const uint8_t* mask_in_ptr = detect_mask.empty() ? nullptr : detect_mask.data;
+    int det_mask_stride = detect_mask.empty() ? 0 : static_cast<int>(detect_mask.step[0]);
 
     auto cmd = static_cast<VkCommandBuffer>(pass->cmd_buffer_handle);
     if (!cmd) return SPC_FAILED;
@@ -385,10 +416,9 @@ static int record_gpu(SpcPluginInstance* instance, SpcStep* step, SpcGpuPass* pa
     // engine copies it to the CPU when a CPU node reads the mask; the staging
     // is null otherwise. Taken on warmup frames too, though record() leaves it
     // unwritten then.
+    const auto out_bytes = static_cast<uint64_t>(s->vk_pipeline.output_bytes(out->stride));
     SpcGpuEdgeBuffer outbuf = spc::acquire_ringed_output(
-        pass, OUT_MASK, w, h, out->stride, SPC_PIXEL_FORMAT_GRAY8,
-        static_cast<uint64_t>(s->vk_pipeline.output_device_size()),
-        static_cast<uint64_t>(s->vk_pipeline.output_staging_size()));
+        pass, OUT_MASK, w, h, out->stride, SPC_PIXEL_FORMAT_GRAY8, out_bytes, out_bytes);
     if (!outbuf.device_buffer || outbuf.gpu_handle == 0)
         return release_unused(host, out);
 
@@ -400,12 +430,20 @@ static int record_gpu(SpcPluginInstance* instance, SpcStep* step, SpcGpuPass* pa
         !acquire_input_upload(s, pass, in_frame, num_channels, in_staging))
         return release_unused(host, out);
 
+    // The detect mask goes through a scratch buffer of this frame's: the
+    // previous frame's upload may still be reading its own when this one is
+    // recorded.
+    SpcGpuEdgeBuffer mask_up{};
+    if (mask_in_ptr)
+        mask_up = spc::acquire_ringed_scratch(pass, 0, SPC_GPU_SCRATCH_UPLOAD,
+                                              static_cast<uint64_t>(s->vk_pipeline.mask_upload_bytes()));
+
     // record() handles warmup (upload-only) and per-frame compute uniformly.
     if (!s->vk_pipeline.record(*s->vk_ctx, cmd,
                                 in_staging,
-                                static_cast<VkBuffer>(outbuf.device_buffer),
+                                static_cast<VkBuffer>(outbuf.device_buffer), out->stride,
                                 mask_in_ptr, det_mask_stride,
-                                pc, gpu_input_buf))
+                                pc, gpu_input_buf, in_frame->stride, &mask_up))
         return release_unused(host, out);
 
     out->sequence = in_frame->sequence;

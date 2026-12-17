@@ -37,9 +37,11 @@ examples/
   blob_detect/        # FRAME in -> TABLE out — spclib connected components
   bbox_display/       # TABLE + FRAME in -> FRAME out — OpenCV drawing
   wmv_bgs/            # FRAME in -> FRAME out — Vulkan compute BGS + CPU fallback
-    shaders/          #   wmv_compute.comp, wmv_pack_mask.comp
+    shaders/          #   wmv_compute.comp
 tests/
   conformance_runner.cpp  # SDK conformance against one plugin named on argv[1]
+  bbox_display_runner.cpp # behaviour: what bbox_display draws on each pixel format
+  wmv_bgs_runner.cpp      # behaviour: wmv_bgs's CPU path
   CMakeLists.txt          # one add_test per example
 templates/
   standalone-plugin/      # complete project to copy — own project(), own test.

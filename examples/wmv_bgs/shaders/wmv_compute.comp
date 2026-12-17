@@ -1,10 +1,10 @@
 #version 450
 
 // Weighted Moving Variance BGS — single dispatch per frame
-// each thread processes 4 consecutive pixels, writes packed uint32 output
+// each thread computes the 4 bytes of one output word
 // supports mono (1 ch) and color (3 ch) 8-bit input
 
-layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PushConstants {
     int width;
@@ -14,9 +14,9 @@ layout(push_constant) uniform PushConstants {
     float weight2;
     float weight3;
     float threshold_sq;     // threshold² (0 = output variance directly)
-    int width4;             // ceil(width / 4)
+    int out_stride;         // bytes between the output's rows
     int has_mask;
-    int pad0;
+    int blue_first;         // 1 = a BGR frame, whose first channel is blue
 } pc;
 
 layout(std430, set = 0, binding = 0) readonly buffer Frame0 { uint data[]; } frame0;
@@ -67,35 +67,37 @@ uint compute_pixel(int pixel)
         float vR = dr1*dr1*pc.weight1 + dr2*dr2*pc.weight2 + dr3*dr3*pc.weight3;
         float vG = dg1*dg1*pc.weight1 + dg2*dg2*pc.weight2 + dg3*dg3*pc.weight3;
         float vB = db1*db1*pc.weight1 + db2*db2*pc.weight2 + db3*db3*pc.weight3;
+        // the weights of the frame's channels in their order
+        const vec3 luma = pc.blue_first != 0 ? vec3(0.114, 0.587, 0.299) : vec3(0.299, 0.587, 0.114);
 
         if (pc.threshold_sq > 0.0)
         {
-            float luma_var = 0.299*vR + 0.587*vG + 0.114*vB;
+            float luma_var = luma.x*vR + luma.y*vG + luma.z*vB;
             result = (luma_var > pc.threshold_sq) ? 255.0 : 0.0;
         }
         else
         {
-            result = 0.299*sqrt(vR) + 0.587*sqrt(vG) + 0.114*sqrt(vB);
+            result = luma.x*sqrt(vR) + luma.y*sqrt(vG) + luma.z*sqrt(vB);
         }
     }
 
     return uint(clamp(result, 0.0, 255.0));
 }
 
+// out_stride need not be a whole number of words, so a word may end one row
+// and start the next
 void main()
 {
-    int gx = int(gl_GlobalInvocationID.x); // 0..width4-1
-    int y = int(gl_GlobalInvocationID.y);
+    int word = int(gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x + gl_GlobalInvocationID.x);
+    int first = word * 4;
+    if (first >= pc.out_stride * pc.height) return;
 
-    if (gx >= pc.width4 || y >= pc.height) return;
-
-    int x0 = gx * 4;
-    int base = y * pc.width;
-    int count = min(4, pc.width - x0);
-
-    uint p[4] = uint[4](0u, 0u, 0u, 0u);
-    for (int i = 0; i < count; i++)
-        p[i] = compute_pixel(base + x0 + i);
-
-    output_mask.data[y * pc.width4 + gx] = p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24);
+    int y = first / pc.out_stride;
+    int x = first - y * pc.out_stride;
+    uint packed = 0u;
+    for (int i = 0; i < 4 && y < pc.height; ++i) {
+        if (x < pc.width) packed |= compute_pixel(y * pc.width + x) << (i * 8);
+        if (++x == pc.out_stride) { x = 0; ++y; }
+    }
+    output_mask.data[word] = packed;
 }
