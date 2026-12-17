@@ -40,6 +40,7 @@ examples/
     shaders/          #   wmv_compute.comp, wmv_pack_mask.comp
 tests/
   conformance_runner.cpp  # SDK conformance against one plugin named on argv[1]
+  bbox_display_runner.cpp # behaviour: what bbox_display draws on each pixel format
   CMakeLists.txt          # one add_test per example
 templates/
   standalone-plugin/      # complete project to copy — own project(), own test.

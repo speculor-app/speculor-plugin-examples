@@ -53,3 +53,16 @@ foreach(_e ${_present})
 endforeach()
 
 message(STATUS "[tests] conformance registered for: ${_present}")
+
+# Behaviour: bbox_display on every frame format it takes, and with a resize.
+# Conformance proves a plugin answers the ABI; only a test written against the
+# plugin's own contract shows it draws what it should.
+if(TARGET bbox_display)
+    spc_add_plugin_test(spc_bbox_display_tests
+        SOURCES bbox_display_runner.cpp
+        PLUGINS bbox_display
+    )
+    add_test(NAME behaviour.bbox_display
+             COMMAND spc_bbox_display_tests $<TARGET_FILE:bbox_display>)
+    set_tests_properties(behaviour.bbox_display PROPERTIES TIMEOUT 120)
+endif()

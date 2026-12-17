@@ -198,18 +198,82 @@ static int process(SpcPluginInstance* instance, SpcStep* step)
     SpcFrame* out_frame = nullptr;
     cv::Mat dst = acquire_and_copy_frame(s, in, cv_type, &out_frame);
 
-    // convert grayscale to RGB so colored overlays are visible
-    bool was_grayscale = false;
-    if (dst.channels() == 1)
+    // Grey, 16-bit and float frames are drawn on as 8-bit RGB, as the colours
+    // are 8-bit: 16-bit is scaled, and float, having no fixed range, stretched.
+    bool converted_to_rgb = false;
+    if (dst.channels() == 1 || dst.depth() != CV_8U)
     {
-        cv::Mat tmp;
-        dst.convertTo(tmp, CV_8U);
-        cv::cvtColor(tmp, s->converted_rgb, cv::COLOR_GRAY2RGB);
+        cv::Mat eight = dst;
+        if (dst.depth() == CV_16U)
+            dst.convertTo(eight, CV_MAKETYPE(CV_8U, dst.channels()), 1.0 / 256.0);
+        else if (dst.depth() != CV_8U)
+            cv::normalize(dst, eight, 0, 255, cv::NORM_MINMAX, CV_8U);
+        if (eight.channels() == 1)
+            cv::cvtColor(eight, s->converted_rgb, cv::COLOR_GRAY2RGB);
+        else
+            s->converted_rgb = eight;
         dst = s->converted_rgb;
-        was_grayscale = true;
+        converted_to_rgb = true;
     }
 
-    // draw boxes from the first input
+    // Where the input image lies in the output: all of it, or letterboxed
+    // into the output resolution, preserving its aspect ratio.
+    float view_x = 0, view_y = 0;
+    auto view_w = static_cast<float>(in->width);
+    auto view_h = static_cast<float>(in->height);
+    if (p.resize_enable)
+    {
+        const int out_w = p.resize_width;
+        const int out_h = p.resize_height;
+        const float scale = std::min(static_cast<float>(out_w) / dst.cols,
+                                     static_cast<float>(out_h) / dst.rows);
+        const int scaled_w = static_cast<int>(dst.cols * scale);
+        const int scaled_h = static_cast<int>(dst.rows * scale);
+        view_x = static_cast<float>((out_w - scaled_w) / 2);
+        view_y = static_cast<float>((out_h - scaled_h) / 2);
+        view_w = static_cast<float>(scaled_w);
+        view_h = static_cast<float>(scaled_h);
+        // opaque bars, on an RGBA frame too
+        s->resized_mat = cv::Mat(out_h, out_w, dst.type(), cv::Scalar(0, 0, 0, 255));
+        // cv::resize throws on an empty size: a picture that rounds to nothing leaves the bars
+        if (scaled_w >= 1 && scaled_h >= 1)
+        {
+            cv::Mat roi = s->resized_mat(cv::Rect(static_cast<int>(view_x), static_cast<int>(view_y),
+                                                  scaled_w, scaled_h));
+            auto interp = (scaled_h < dst.rows) ? cv::INTER_AREA : cv::INTER_LINEAR;
+            cv::resize(dst, roi, roi.size(), 0, 0, interp);
+        }
+        dst = s->resized_mat;
+        s->output_frame = *in;
+        s->output_frame.width = static_cast<uint32_t>(out_w);
+        s->output_frame.height = static_cast<uint32_t>(out_h);
+        if (converted_to_rgb) s->output_frame.format = SPC_PIXEL_FORMAT_RGB24;
+        s->output_frame.stride = static_cast<uint32_t>(s->resized_mat.step[0]);
+        s->output_frame.data = s->resized_mat.data;
+        s->output_frame.gpu_handle = 0;
+        s->output_frame.gpu_flags = SPC_GPU_FLAG_NONE;
+        s->output_frame.pool_id = 0;
+        outputs[0].type = SPC_DATA_FRAME;
+        outputs[0].frame = &s->output_frame;
+    }
+    else if (converted_to_rgb)
+    {
+        s->output_frame = *in;
+        s->output_frame.format = SPC_PIXEL_FORMAT_RGB24;
+        s->output_frame.stride = static_cast<uint32_t>(s->converted_rgb.step[0]);
+        s->output_frame.data = s->converted_rgb.data;
+        s->output_frame.gpu_handle = 0;
+        s->output_frame.gpu_flags = SPC_GPU_FLAG_NONE;
+        s->output_frame.pool_id = 0;
+        outputs[0].type = SPC_DATA_FRAME;
+        outputs[0].frame = &s->output_frame;
+    }
+    else
+    {
+        set_frame_output(s, in, out_frame, &outputs[0]);
+    }
+
+    // draw the boxes of the first input, in output pixels
     if (inputs[IN_BOXES].type == SPC_DATA_TABLE && inputs[IN_BOXES].table) {
         const SpcTable* tbl = inputs[IN_BOXES].table;
 
@@ -225,9 +289,9 @@ static int process(SpcPluginInstance* instance, SpcStep* step)
 
         uint8_t cr, cg, cb, ca;
         spc::color_unpack(p.color_rgba, cr, cg, cb, ca);
-        const cv::Scalar color(cr, cg, cb); // RGB
-        auto fw = static_cast<float>(in->width);
-        auto fh = static_cast<float>(in->height);
+        // in the frame's channel order, opaque on an RGBA frame
+        const cv::Scalar color = (!converted_to_rgb && in->format == SPC_PIXEL_FORMAT_BGR24)
+            ? cv::Scalar(cb, cg, cr, 255) : cv::Scalar(cr, cg, cb, 255);
 
         for (uint32_t i = 0; i < tbl->record_count; ++i) {
             float bx = spc_table_get_float(tbl, i, off[F_X]);
@@ -236,10 +300,10 @@ static int process(SpcPluginInstance* instance, SpcStep* step)
             float bh = spc_table_get_float(tbl, i, off[F_H]);
             float conf = spc_table_get_float(tbl, i, off[F_CONFIDENCE]);
 
-            int x = static_cast<int>(bx * fw);
-            int y = static_cast<int>(by * fh);
-            int w = static_cast<int>(bw * fw);
-            int h = static_cast<int>(bh * fh);
+            int x = static_cast<int>(view_x + bx * view_w);
+            int y = static_cast<int>(view_y + by * view_h);
+            int w = static_cast<int>(bw * view_w);
+            int h = static_cast<int>(bh * view_h);
 
             cv::rectangle(dst, cv::Rect(x, y, w, h), color, p.thickness);
 
@@ -270,56 +334,10 @@ static int process(SpcPluginInstance* instance, SpcStep* step)
         }
     }
 
-    // optionally letterbox into output resolution (preserves aspect ratio)
-    if (p.resize_enable)
-    {
-        int out_w = p.resize_width;
-        int out_h = p.resize_height;
-        float scale = std::min(static_cast<float>(out_w) / dst.cols,
-                               static_cast<float>(out_h) / dst.rows);
-        int scaled_w = static_cast<int>(dst.cols * scale);
-        int scaled_h = static_cast<int>(dst.rows * scale);
-        int offset_x = (out_w - scaled_w) / 2;
-        int offset_y = (out_h - scaled_h) / 2;
-
-        s->resized_mat = cv::Mat::zeros(out_h, out_w, dst.type());
-        cv::Mat roi = s->resized_mat(cv::Rect(offset_x, offset_y, scaled_w, scaled_h));
-        auto interp = (scaled_h < dst.rows) ? cv::INTER_AREA : cv::INTER_LINEAR;
-        cv::resize(dst, roi, roi.size(), 0, 0, interp);
-
-        s->output_frame = *in;
-        s->output_frame.width = static_cast<uint32_t>(out_w);
-        s->output_frame.height = static_cast<uint32_t>(out_h);
-        if (was_grayscale) s->output_frame.format = SPC_PIXEL_FORMAT_RGB24;
-        s->output_frame.stride = static_cast<uint32_t>(s->resized_mat.step[0]);
-        s->output_frame.data = s->resized_mat.data;
-        s->output_frame.gpu_handle = 0;
-        s->output_frame.gpu_flags = SPC_GPU_FLAG_NONE;
-        s->output_frame.pool_id = 0;
-        outputs[0].type = SPC_DATA_FRAME;
-        outputs[0].frame = &s->output_frame;
-    }
-    else if (was_grayscale)
-    {
-        s->output_frame = *in;
-        s->output_frame.format = SPC_PIXEL_FORMAT_RGB24;
-        s->output_frame.stride = static_cast<uint32_t>(s->converted_rgb.step[0]);
-        s->output_frame.data = s->converted_rgb.data;
-        s->output_frame.gpu_handle = 0;
-        s->output_frame.gpu_flags = SPC_GPU_FLAG_NONE;
-        s->output_frame.pool_id = 0;
-        outputs[0].type = SPC_DATA_FRAME;
-        outputs[0].frame = &s->output_frame;
-    }
-    else
-    {
-        set_frame_output(s, in, out_frame, &outputs[0]);
-    }
-
     // The resize and grayscale paths output an image of their own, so the pool
     // frame the input was copied into is not emitted: a frame from
     // host->frame() that is not emitted goes back to the host.
-    if ((p.resize_enable || was_grayscale) && out_frame)
+    if ((p.resize_enable || converted_to_rgb) && out_frame)
         host->release_frame(host, out_frame);
     return SPC_OK;
 }
