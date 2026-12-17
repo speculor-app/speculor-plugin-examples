@@ -291,7 +291,7 @@ Register **one `add_test` per plugin** — ctest then names the plugin that brok
 
 `run_conformance()` loads the plugin the way the host does, through the exported `spc_plugin`, and checks it answers the ABI honestly: the `abi` number and the slots every plugin has (`info`, `start`, `stop`), the node info's shape, parameter ids unique and defaults inside their own ranges, `start()` and `stop()` twice in a row, `process()` on a worker thread returning once `interrupt()` has run, table outputs lent by the host only, and each parameter set to its own default.
 
-That is the floor, not the goal. It proves your plugin loads and is ABI-honest — never that it works. For that, drive it with `FakeHost` (an `SpcHost` stand-in with a frame pool, lent tables, captured logs and a controllable clock) and assert on what `process()` produces. Hand `PluginUnderTest` the host with `set_host_services(fake.services())` before `start()`: `start()` gets it, as it gets the engine's. `tests/bbox_display_runner.cpp` does that for `bbox_display`: it feeds the node a table and a frame of each pixel format and checks the pixels it draws.
+That is the floor, not the goal. It proves your plugin loads and is ABI-honest — never that it works. For that, drive it with `FakeHost` (an `SpcHost` stand-in with a frame pool, lent tables, captured logs and a controllable clock) and assert on what `process()` produces. Hand `PluginUnderTest` the host with `set_host_services(fake.services())` before `start()`: `start()` gets it, as it gets the engine's. `tests/bbox_display_runner.cpp` does that for `bbox_display`: it feeds the node a table and a frame of each pixel format and checks the pixels it draws. `tests/wmv_bgs_runner.cpp` does it for `wmv_bgs`'s CPU path.
 
 ## Key APIs
 

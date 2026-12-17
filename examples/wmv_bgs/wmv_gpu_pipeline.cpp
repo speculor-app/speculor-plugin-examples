@@ -3,7 +3,8 @@
 #include "wmv_gpu_pipeline.h"
 
 #include "wmv_compute_comp.spv.h"
-#include "wmv_pack_mask_comp.spv.h"
+
+#include <gpu/frame_release.h>
 
 #include <algorithm>
 #include <cstring>
@@ -19,24 +20,21 @@ bool WmvGpuPipeline::init(VulkanContext &ctx)
     if (!ctx.valid || !ctx.device) return false;
     if (!init_base(ctx)) return false;
 
-    constexpr int TOTAL_BINDINGS = NUM_BUFFERS + 1;  // +1 for packed_mask
     desc_layout_ = ctx.has_push_descriptors
-        ? spc::gpu::create_push_descriptor_layout(ctx, TOTAL_BINDINGS)
-        : spc::gpu::create_storage_buffer_layout(ctx, TOTAL_BINDINGS);
+        ? spc::gpu::create_push_descriptor_layout(ctx, NUM_BUFFERS)
+        : spc::gpu::create_storage_buffer_layout(ctx, NUM_BUFFERS);
     pipeline_layout_ = spc::gpu::create_pipeline_layout(ctx, desc_layout_, sizeof(WmvPushConstants));
     if (!desc_layout_ || !pipeline_layout_) { destroy(ctx); return false; }
 
     if (!ctx.has_push_descriptors)
     {
-        desc_pool_ = spc::gpu::create_descriptor_pool(ctx, TOTAL_BINDINGS);
+        desc_pool_ = spc::gpu::create_descriptor_pool(ctx, NUM_BUFFERS);
         desc_set_ = spc::gpu::allocate_descriptor_set(ctx, desc_pool_, desc_layout_);
         if (!desc_pool_ || !desc_set_) { destroy(ctx); return false; }
     }
 
     if (!spc::gpu::create_compute_pipeline(ctx, wmv_compute_comp_spv, sizeof(wmv_compute_comp_spv),
                                            pipeline_layout_, compute_pipeline_)) { destroy(ctx); return false; }
-    if (!spc::gpu::create_compute_pipeline(ctx, wmv_pack_mask_comp_spv, sizeof(wmv_pack_mask_comp_spv),
-                                           pipeline_layout_, pack_mask_pipeline_)) { destroy(ctx); return false; }
 
     if (ctx.has_shader_objects) {
         VkPushConstantRange push_range{};
@@ -44,15 +42,14 @@ bool WmvGpuPipeline::init(VulkanContext &ctx)
         push_range.size = sizeof(WmvPushConstants);
         compute_shader_ = spc::gpu::create_shader_object(ctx, wmv_compute_comp_spv,
             sizeof(wmv_compute_comp_spv), &desc_layout_, 1, &push_range, 1);
-        pack_mask_shader_ = spc::gpu::create_shader_object(ctx, wmv_pack_mask_comp_spv,
-            sizeof(wmv_pack_mask_comp_spv), &desc_layout_, 1, &push_range, 1);
     }
 
     initialized_ = true;
     return true;
 }
 
-bool WmvGpuPipeline::prepare(VulkanContext &ctx, uint32_t width, uint32_t height, int num_channels)
+bool WmvGpuPipeline::prepare(VulkanContext &ctx, uint32_t width, uint32_t height, int num_channels,
+                             SpcGpuPass *pass)
 {
     if (!ctx.valid || width == 0 || height == 0) return false;
     if (width == width_ && height == height_ && num_channels == num_channels_) return true;
@@ -60,20 +57,14 @@ bool WmvGpuPipeline::prepare(VulkanContext &ctx, uint32_t width, uint32_t height
     wait_timeline_idle(ctx);
 
     // output buffer (bufs_[4]) + its staging are the engine's ring slots, not made here.
-    staging_mask_.destroy(ctx);
-    for (int i = 0; i < NUM_BUFFERS; ++i) spc::gpu::destroy_buffer(ctx, bufs_[i], mems_[i]);
-    spc::gpu::destroy_buffer(ctx, packed_mask_buf_, packed_mask_mem_);
+    spc::gpu::free_after_frames(ctx, pass, staging_mask_);
+    for (int i = 0; i < NUM_BUFFERS; ++i) spc::gpu::free_after_frames(ctx, pass, bufs_[i], mems_[i]);
 
     width_ = width;
     height_ = height;
     num_channels_ = num_channels;
-    pixel_count_ = width * height;
-    use_wide_layout_ = false;
     const VkDeviceSize pixels = static_cast<VkDeviceSize>(width) * height;
-    mask_byte_size_ = std::max(static_cast<VkDeviceSize>(pixels), VkDeviceSize(4));
     frame_bytes_ = ((pixels * num_channels + 3) / 4) * 4;
-    const VkDeviceSize width4 = (static_cast<VkDeviceSize>(width) + 3) / 4;
-    mask_bytes_ = width4 * height * sizeof(uint32_t);
 
     frame_count_ = 0;
     rolling_idx_ = 0;
@@ -93,11 +84,6 @@ bool WmvGpuPipeline::prepare(VulkanContext &ctx, uint32_t width, uint32_t height
                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, bufs_[3], mems_[3]))
     { width_ = 0; return false; }
     // output mask buffer (bufs_[4]) is an engine output ring slot — not here.
-    // packed GRAY8 output buffer (binding 5) — bound for descriptor validity.
-    if (!spc::gpu::create_buffer(ctx, mask_byte_size_,
-                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, packed_mask_buf_, packed_mask_mem_))
-    { width_ = 0; return false; }
 
     // staging for the optional detect mask (binding 3 upload source). The input
     // frame upload staging + output download staging are engine-owned ring
@@ -108,12 +94,36 @@ bool WmvGpuPipeline::prepare(VulkanContext &ctx, uint32_t width, uint32_t height
     return true;
 }
 
+void WmvGpuPipeline::cmd_copy_frame(const StagingBuffer &staging, VkBuffer gpu_input, uint32_t in_stride,
+                                    VkBuffer dst)
+{
+    if (gpu_input == VK_NULL_HANDLE) {
+        cmd_upload_input(staging, dst, frame_bytes_, VK_NULL_HANDLE);
+        return;
+    }
+    const uint32_t row_bytes = width_ * static_cast<uint32_t>(num_channels_);
+    if (in_stride == row_bytes) {
+        VkBufferCopy all{};
+        all.size = static_cast<VkDeviceSize>(row_bytes) * height_;
+        vkCmdCopyBuffer(cmd_buf_, gpu_input, dst, 1, &all);
+        return;
+    }
+    row_copies_.resize(height_);
+    for (uint32_t y = 0; y < height_; ++y) {
+        row_copies_[y].srcOffset = static_cast<VkDeviceSize>(y) * in_stride;
+        row_copies_[y].dstOffset = static_cast<VkDeviceSize>(y) * row_bytes;
+        row_copies_[y].size = row_bytes;
+    }
+    vkCmdCopyBuffer(cmd_buf_, gpu_input, dst, height_, row_copies_.data());
+}
+
 bool WmvGpuPipeline::record(VulkanContext &ctx, VkCommandBuffer cmd,
                              VkBuffer in_staging,
-                             VkBuffer out_device,
+                             VkBuffer out_device, uint32_t out_stride,
                              const uint8_t *mask_in, int mask_stride,
                              const WmvPushConstants &params,
-                             VkBuffer gpu_input)
+                             VkBuffer gpu_input, uint32_t in_stride,
+                             const SpcGpuEdgeBuffer *mask_upload)
 {
     if (!ctx.valid || !ctx.device) return false;
     // CPU-fed input needs a valid upload ring staging; GPU-resident input is
@@ -139,16 +149,24 @@ bool WmvGpuPipeline::record(VulkanContext &ctx, VkCommandBuffer cmd,
     if (frame_count_ < 3)
     {
         ScopedExternalRecording scope(*this, cmd);
-        cmd_upload_input(in_stg, bufs_[target], frame_bytes_, gpu_input);
+        cmd_copy_frame(in_stg, gpu_input, in_stride, bufs_[target]);
         return true;
     }
 
     if (out_device == VK_NULL_HANDLE) return false;
 
-    // copy mask to the plugin's own staging if present
+    // this frame's mask staging: the engine's per-frame scratch when given,
+    // else the pipeline's own
+    const bool ringed = mask_upload && mask_upload->staging_buffer &&
+                        mask_upload->staging_mapped && mask_upload->staging_size >= mask_upload_bytes();
+    mask_src_ = StagingBuffer{};
+    mask_src_.buffer = ringed ? static_cast<VkBuffer>(mask_upload->staging_buffer) : staging_mask_.buffer;
+    mask_src_.mapped = ringed ? mask_upload->staging_mapped : staging_mask_.mapped;
+    mask_src_.size = ringed ? mask_upload->staging_size : staging_mask_.size;
+
     if (mask_in)
     {
-        auto *mask_staging = static_cast<uint8_t *>(staging_mask_.mapped);
+        auto *mask_staging = static_cast<uint8_t *>(mask_src_.mapped);
         if (mask_stride == static_cast<int>(width_))
             std::memcpy(mask_staging, mask_in, static_cast<size_t>(width_) * height_);
         else
@@ -157,29 +175,26 @@ bool WmvGpuPipeline::record(VulkanContext &ctx, VkCommandBuffer cmd,
     }
 
     // rolling order: newest=target, middle=(target+2)%3, oldest=(target+1)%3.
-    // Binding 4 (output) is the engine output ring slot; binding 5 (packed) is
-    // the stable plugin buffer (descriptor validity only). The cache is rebuilt
+    // Binding 4 (output) is the engine output ring slot. The cache is rebuilt
     // every frame because bindings 0..2 rotate among the rolling buffers.
     int f0 = target;
     int f1 = (target + 2) % 3;
     int f2 = (target + 1) % 3;
-    constexpr int TOTAL_BINDINGS = NUM_BUFFERS + 1;
-    VkBuffer bufs6[] = { bufs_[f0], bufs_[f1], bufs_[f2], bufs_[3], out_device, packed_mask_buf_ };
-    VkDeviceSize sizes[] = { frame_bytes_, frame_bytes_, frame_bytes_,
-                             ((static_cast<VkDeviceSize>(width_) * height_ + 3) / 4) * 4,
-                             mask_bytes_, mask_byte_size_ };
-    for (int i = 0; i < TOTAL_BINDINGS; ++i)
+    VkBuffer bindings[] = { bufs_[f0], bufs_[f1], bufs_[f2], bufs_[3], out_device };
+    VkDeviceSize sizes[] = { frame_bytes_, frame_bytes_, frame_bytes_, mask_upload_bytes(),
+                             output_bytes(out_stride) };
+    for (int i = 0; i < NUM_BUFFERS; ++i)
     {
-        push_bufs_[i]  = bufs6[i];
+        push_bufs_[i]  = bindings[i];
         push_sizes_[i] = sizes[i];
     }
     if (!ctx.has_push_descriptors)
     {
-        VkDescriptorBufferInfo buf_infos[TOTAL_BINDINGS]{};
-        VkWriteDescriptorSet  desc_writes[TOTAL_BINDINGS]{};
-        for (int i = 0; i < TOTAL_BINDINGS; ++i)
+        VkDescriptorBufferInfo buf_infos[NUM_BUFFERS]{};
+        VkWriteDescriptorSet  desc_writes[NUM_BUFFERS]{};
+        for (int i = 0; i < NUM_BUFFERS; ++i)
         {
-            buf_infos[i].buffer = bufs6[i];
+            buf_infos[i].buffer = bindings[i];
             buf_infos[i].range  = sizes[i];
             desc_writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             desc_writes[i].dstSet = desc_set_;
@@ -188,35 +203,26 @@ bool WmvGpuPipeline::record(VulkanContext &ctx, VkCommandBuffer cmd,
             desc_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             desc_writes[i].pBufferInfo = &buf_infos[i];
         }
-        vkUpdateDescriptorSets(ctx.device, TOTAL_BINDINGS, desc_writes, 0, nullptr);
+        vkUpdateDescriptorSets(ctx.device, NUM_BUFFERS, desc_writes, 0, nullptr);
     }
 
-    uint32_t width4   = (width_ + 3) / 4;
-    uint32_t groups_x = (width4 + 15) / 16;
-    uint32_t groups_y = (height_ + 15) / 16;
+    const uint32_t words = static_cast<uint32_t>(output_bytes(out_stride) / 4);
+    const uint32_t groups = (words + 63) / 64;
+    const uint32_t groups_x = std::min(groups, 65535u);
+    const uint32_t groups_y = (groups + groups_x - 1) / groups_x;
     WmvPushConstants pc = params;
-    pc.width4 = static_cast<int32_t>(width4);
+    pc.out_stride = static_cast<int32_t>(out_stride);
 
     ScopedExternalRecording scope(*this, cmd);
 
-    cmd_upload_input(in_stg, bufs_[target], frame_bytes_, gpu_input);
+    cmd_copy_frame(in_stg, gpu_input, in_stride, bufs_[target]);
     if (mask_in)
-        cmd_upload_input(staging_mask_, bufs_[3], ((static_cast<VkDeviceSize>(width_) * height_ + 3) / 4) * 4);
+        cmd_upload_input(mask_src_, bufs_[3], mask_upload_bytes());
     barrier_transfer_to_compute();
     cmd_dispatch_compute(ctx, compute_pipeline_, compute_shader_,
                          pipeline_layout_, desc_set_,
-                         push_bufs_, push_sizes_, NUM_BUFFERS + 1,
+                         push_bufs_, push_sizes_, NUM_BUFFERS,
                          pc, groups_x, groups_y);
-    if (use_wide_layout_)
-    {
-        barrier_compute_to_compute();
-        uint32_t pack_words  = (pixel_count_ + 3) / 4;
-        uint32_t pack_groups = (pack_words + 255) / 256;
-        cmd_dispatch_compute(ctx, pack_mask_pipeline_, pack_mask_shader_,
-                             pipeline_layout_, desc_set_,
-                             push_bufs_, push_sizes_, NUM_BUFFERS + 1,
-                             pc, pack_groups, 1);
-    }
     return true;
 }
 
@@ -227,11 +233,8 @@ void WmvGpuPipeline::destroy(VulkanContext &ctx)
     // output buffer (bufs_[4]) + its staging are the engine's ring slots, not made here.
     staging_mask_.destroy(ctx);
     for (int i = 0; i < NUM_BUFFERS; ++i) spc::gpu::destroy_buffer(ctx, bufs_[i], mems_[i]);
-    spc::gpu::destroy_buffer(ctx, packed_mask_buf_, packed_mask_mem_);
 
     spc::gpu::destroy_shader_object(ctx, compute_shader_); compute_shader_ = VK_NULL_HANDLE;
-    spc::gpu::destroy_shader_object(ctx, pack_mask_shader_); pack_mask_shader_ = VK_NULL_HANDLE;
-    if (pack_mask_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(ctx.device, pack_mask_pipeline_, nullptr); pack_mask_pipeline_ = VK_NULL_HANDLE; }
     if (compute_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(ctx.device, compute_pipeline_, nullptr); compute_pipeline_ = VK_NULL_HANDLE; }
     if (pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(ctx.device, pipeline_layout_, nullptr); pipeline_layout_ = VK_NULL_HANDLE; }
     if (desc_pool_ != VK_NULL_HANDLE) { vkDestroyDescriptorPool(ctx.device, desc_pool_, nullptr); desc_pool_ = VK_NULL_HANDLE; }

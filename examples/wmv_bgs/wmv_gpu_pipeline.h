@@ -7,6 +7,7 @@
 #include <gpu/gpu_pipeline_base.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace spc::gpu {
 
@@ -19,9 +20,9 @@ struct WmvPushConstants
     float weight2;
     float weight3;
     float threshold_sq;
-    int32_t width4;
+    int32_t out_stride;  // bytes between the output's rows
     int32_t has_mask;
-    int32_t pad0;
+    int32_t blue_first;  // 1 = a BGR frame, whose first channel is blue
 };
 
 using WmvGpuTiming = GpuTiming;
@@ -36,8 +37,10 @@ public:
     WmvGpuPipeline &operator=(const WmvGpuPipeline &) = delete;
 
     bool init(VulkanContext &ctx);
+    // `pass` is the node's: buffers a resize replaces are freed once no
+    // engine frame that may use them is still in flight
     bool prepare(VulkanContext &ctx, uint32_t width, uint32_t height,
-                 int num_channels);
+                 int num_channels, SpcGpuPass *pass);
 
     // Engine-driven coalesced submit. Records the per-frame
     // upload + (when ready) compute + download into the supplied secondary
@@ -52,27 +55,36 @@ public:
     // and the transient UPLOAD STAGING, both engine-owned K-deep ring slots:
     //   in_staging — upload ring slot's host-visible staging; the plugin
     //                already memcpy'd the CPU frame in. Copied into the rolling
-    //                buffer bufs_[target]. Ignored when gpu_input != NULL.
-    //   out_device — output ring slot (binding 4). The engine copies it to
-    //                the CPU when a CPU node reads the mask. Only used once
-    //                ready(); on warmup frames pass NULL.
+    //                buffer bufs_[target]. Ignored when gpu_input != NULL
+    //                (a frame already on the GPU, whose rows are in_stride
+    //                bytes apart).
+    //   out_device — output ring slot (binding 4), its rows out_stride bytes
+    //                apart. The engine copies it to the CPU when a CPU node
+    //                reads the mask. Only used once ready(); on warmup frames
+    //                pass NULL.
+    //   mask_upload — this frame's scratch for the detect mask, which the
+    //                previous frame's upload may still be reading from its
+    //                own; when null, the pipeline's own staging is used.
     bool record(VulkanContext &ctx, VkCommandBuffer cmd,
                 VkBuffer in_staging,
-                VkBuffer out_device,
+                VkBuffer out_device, uint32_t out_stride,
                 const uint8_t *mask_in, int mask_stride,
                 const WmvPushConstants &params,
-                VkBuffer gpu_input = VK_NULL_HANDLE);
+                VkBuffer gpu_input = VK_NULL_HANDLE, uint32_t in_stride = 0,
+                const SpcGpuEdgeBuffer *mask_upload = nullptr);
 
     VkBuffer input_buffer(int slot) const { return bufs_[slot % 3]; }
 
     // Byte sizes the plugin passes to the ring calls of the engine's
-    // SpcGpuPass. The output device buffer + staging are mask_bytes_
-    // (width4*4*height, the padded packed size the compute writes).
+    // SpcGpuPass. The compute writes the output in whole words.
     VkDeviceSize input_device_size() const { return frame_bytes_; }
-    VkDeviceSize output_device_size() const { return mask_bytes_; }
-    VkDeviceSize output_staging_size() const { return mask_bytes_; }
+    VkDeviceSize output_bytes(uint32_t out_stride) const {
+        return (static_cast<VkDeviceSize>(out_stride) * height_ + 3) / 4 * 4;
+    }
+    VkDeviceSize mask_upload_bytes() const {
+        return (static_cast<VkDeviceSize>(width_) * height_ + 3) / 4 * 4;
+    }
     VkDeviceSize frame_byte_size() const { return frame_bytes_; }
-    VkDeviceSize packed_mask_bytes() const { return mask_byte_size_; }
 
     void destroy(VulkanContext &ctx);
 
@@ -81,14 +93,15 @@ public:
     const WmvGpuTiming &last_timing() const { return timing_; }
 
 private:
+    // the rolling buffers hold a frame's rows packed tight
+    void cmd_copy_frame(const StagingBuffer &staging, VkBuffer gpu_input, uint32_t in_stride, VkBuffer dst);
+
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout desc_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool_ = VK_NULL_HANDLE;
     VkDescriptorSet desc_set_ = VK_NULL_HANDLE;
     VkPipeline compute_pipeline_ = VK_NULL_HANDLE;
-    VkPipeline pack_mask_pipeline_ = VK_NULL_HANDLE;  // wide uint32 -> packed GRAY8
     VkShaderEXT compute_shader_ = VK_NULL_HANDLE;
-    VkShaderEXT pack_mask_shader_ = VK_NULL_HANDLE;
 
     // 3 frame buffers (rolling, binding 0..2) + 1 mask (binding 3) + 1 output
     // (binding 4). The rolling frame buffers are genuine cross-frame STATE and
@@ -100,28 +113,22 @@ private:
     VkBuffer bufs_[NUM_BUFFERS]{};
     VkDeviceMemory mems_[NUM_BUFFERS]{};
 
-    // packed GRAY8 output buffer (binding 5) — bound for descriptor validity
-    // (only written by the disabled wide-layout pack_mask shader).
-    VkBuffer packed_mask_buf_ = VK_NULL_HANDLE;
-    VkDeviceMemory packed_mask_mem_ = VK_NULL_HANDLE;
-
     // push descriptor buffer cache. Bindings 0..2 rotate among the rolling
     // buffers each frame; binding 4 (output) is the engine ring slot.
-    VkBuffer push_bufs_[NUM_BUFFERS + 1] = {};
-    VkDeviceSize push_sizes_[NUM_BUFFERS + 1] = {};
+    VkBuffer push_bufs_[NUM_BUFFERS] = {};
+    VkDeviceSize push_sizes_[NUM_BUFFERS] = {};
+    std::vector<VkBufferCopy> row_copies_;
 
-    // staging for the optional detect mask (host-visible, mapped). The input
-    // frame upload staging is an engine-owned ring slot (acquire_ringed_upload).
+    // staging for the optional detect mask (host-visible, mapped), for when
+    // record() is given no scratch of the engine's. The input frame upload
+    // staging is an engine-owned ring slot (acquire_ringed_upload).
     StagingBuffer staging_mask_;
+    StagingBuffer mask_src_;  // this frame's mask staging, a view
 
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     int num_channels_ = 0;
     VkDeviceSize frame_bytes_ = 0;   // aligned frame size in bytes
-    VkDeviceSize mask_bytes_ = 0;    // packed output mask size
-    VkDeviceSize mask_byte_size_ = 0; // straight GRAY8 (width * height)
-    uint32_t pixel_count_ = 0;
-    bool use_wide_layout_ = false;
     int frame_count_ = 0;            // frames pushed (need >= 3)
     int rolling_idx_ = 0;            // 0,1,2 cycling
 

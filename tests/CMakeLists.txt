@@ -66,3 +66,15 @@ if(TARGET bbox_display)
              COMMAND spc_bbox_display_tests $<TARGET_FILE:bbox_display>)
     set_tests_properties(behaviour.bbox_display PROPERTIES TIMEOUT 120)
 endif()
+
+# Behaviour: wmv_bgs's CPU path, which every machine has: Enable Weight, BGR
+# frames, float frames and the detect mask.
+if(TARGET wmv_bgs)
+    spc_add_plugin_test(spc_wmv_bgs_tests
+        SOURCES wmv_bgs_runner.cpp
+        PLUGINS wmv_bgs
+    )
+    add_test(NAME behaviour.wmv_bgs
+             COMMAND spc_wmv_bgs_tests $<TARGET_FILE:wmv_bgs>)
+    set_tests_properties(behaviour.wmv_bgs PROPERTIES TIMEOUT 120)
+endif()
