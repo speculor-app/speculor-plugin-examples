@@ -53,14 +53,15 @@ jobs:
         run: |
           mkdir -p sdk/x
           if ls sdk/*.zip >/dev/null 2>&1; then
-            # -DD: stamp every extracted entry with the extraction time instead
-            # of the archive's stored timestamp. The Windows bundle is zipped
-            # with naive-local DOS timestamps (no timezone), so files packaged
-            # on a UTC+N box otherwise land in the future on this UTC runner and
-            # CMake/Ninja loop forever ("build.ninja still dirty"). Defends this
-            # CI even against already-published bundles that predate the
-            # package-sdk.ps1 timestamp fix.
-            unzip -qDD sdk/*.zip -d sdk/x
+            # Windows' own tar (bsdtar) reads zip; the runner image has no
+            # unzip. -m: stamp every extracted entry with the extraction time
+            # instead of the archive's stored timestamp. The Windows bundle is
+            # zipped with naive-local DOS timestamps (no timezone), so files
+            # packaged on a UTC+N box otherwise land in the future on this UTC
+            # runner and CMake/Ninja loop forever ("build.ninja still dirty").
+            # Defends this CI even against already-published bundles that
+            # predate the package-sdk.ps1 timestamp fix.
+            /c/Windows/System32/tar.exe -xmf sdk/*.zip -C sdk/x
           else
             tar -xzf sdk/*.tar.gz -C sdk/x
           fi
