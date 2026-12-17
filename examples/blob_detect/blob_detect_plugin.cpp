@@ -64,7 +64,7 @@ SPC_PLUGIN_DESCRIPTOR(
         .int_param("area_threshold", "Area Threshold", 4, 10000, 25, 1, "Detection")
             .param_help("Minimum pixel area of a connected component to count as a blob")
         .int_param("min_distance", "Min Distance", 2, 200, 25, 1, "Detection")
-            .param_help("Minimum distance in pixels between blob centers to merge nearby detections")
+            .param_help("Blobs whose boxes come within this many pixels of each other are joined")
         .int_param("max_blobs", "Max Blobs", 1, 500, 100, 1, "Detection")
             .param_help("Maximum number of blobs to report per frame")
         .float_param("bbox_padding", "Bbox Padding", 0.0f, 0.5f, 0.0f, 0.01f, "Detection")
