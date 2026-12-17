@@ -126,7 +126,7 @@ static int process(SpcPluginInstance* instance, SpcStep* step)
     out.type = SPC_DATA_FRAME;
     if (out_frame) {
         out_frame->timestamp_ns = 0;   // 0: the engine stamps the time it publishes the frame
-        out_frame->sequence = s->frame_count++;
+        out_frame->sequence = ++s->frame_count;
         out.frame = out_frame;         // the engine's from here on, whatever process() returns
     } else {
         s->current_frame.data = s->buffer.data();
@@ -134,7 +134,7 @@ static int process(SpcPluginInstance* instance, SpcStep* step)
         s->current_frame.height = h;
         s->current_frame.stride = w * 3;
         s->current_frame.format = SPC_PIXEL_FORMAT_RGB24;
-        s->current_frame.sequence = s->frame_count++;
+        s->current_frame.sequence = ++s->frame_count;
         out.frame = &s->current_frame;
     }
     return SPC_OK;

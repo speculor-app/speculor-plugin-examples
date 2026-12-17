@@ -272,7 +272,7 @@ static int process(SpcPluginInstance* instance, SpcStep* step)
     spc_table_set_float(out, 0, off[F_ZERO_CROSSING_RATE], zcr);
 
     out->sample_rate_hz = sr;
-    out->sequence = s->sequence++;
+    out->sequence = ++s->sequence;
     out->timestamp_ns = host->now_utc_ns(host);   // the engine's UTC clock
 
     s->last_output_time = now;

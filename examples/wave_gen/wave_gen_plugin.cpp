@@ -194,7 +194,7 @@ static int process(SpcPluginInstance* instance, SpcStep* step)
         if (s->phase >= 1.0) s->phase -= 1.0;
     }
 
-    out->sequence = s->sample_count / min_batch;
+    out->sequence = s->sample_count / min_batch + 1;
     // the engine's UTC clock, which every timestamp is on
     out->timestamp_ns = host->now_utc_ns(host);
 
