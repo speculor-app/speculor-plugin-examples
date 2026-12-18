@@ -8,17 +8,15 @@ name: Build examples
 on:
   push:
   pull_request:
+  # The speculor-sdk release workflow starts this on main once a new bundle is
+  # published, so drift is caught on release day.
   workflow_dispatch:
   # Weekly drift check: the examples build against the LATEST published SDK
-  # bundle, which moves independently of this repo. Nothing here re-runs when a
-  # new bundle ships, so without a schedule an SDK API break can sit undetected
-  # (the 0.13 → 0.25 gap went unverified this way). Monday 06:17 UTC.
+  # bundle, which moves independently of this repo. Should a release fail to
+  # start this workflow, an SDK API break would otherwise sit undetected (the
+  # 0.13 → 0.25 gap went unverified this way). Monday 06:17 UTC.
   schedule:
     - cron: '17 6 * * 1'
-  # Fired by the speculor-sdk release workflow after it publishes a new bundle,
-  # so drift is caught on release day rather than up to a week later.
-  repository_dispatch:
-    types: [sdk-released]
 
 permissions:
   contents: read
