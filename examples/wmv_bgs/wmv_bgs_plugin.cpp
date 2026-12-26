@@ -381,13 +381,18 @@ static int record_gpu(SpcPluginInstance* instance, SpcStep* step, SpcGpuPass* pa
 
     // A GPU-resident input is read where it is. spc::gpu::buffer_from_host is
     // a convenience over host->gpu_buffer(host, gpu_handle, &buffer): the
-    // VkBuffer behind the frame's handle.
+    // VkBuffer behind the frame's handle. Its rows can be longer than the
+    // frame's: a plugin that draws on the GPU pads them to 4 pixels.
     bool input_on_gpu = in_frame->gpu_handle != 0 &&
                         (in_frame->gpu_flags & SPC_GPU_FLAG_RESIDENT);
     VkBuffer gpu_input_buf = VK_NULL_HANDLE;
+    uint32_t gpu_input_stride = in_frame->stride;
     if (input_on_gpu) {
         auto entry = spc::gpu::buffer_from_host(host, in_frame->gpu_handle);
-        if (entry.buffer != VK_NULL_HANDLE) gpu_input_buf = entry.buffer;
+        if (entry.buffer != VK_NULL_HANDLE) {
+            gpu_input_buf = entry.buffer;
+            if (entry.stride) gpu_input_stride = entry.stride;
+        }
     }
 
     spc::gpu::WmvPushConstants pc{};
@@ -443,7 +448,7 @@ static int record_gpu(SpcPluginInstance* instance, SpcStep* step, SpcGpuPass* pa
                                 in_staging,
                                 static_cast<VkBuffer>(outbuf.device_buffer), out->stride,
                                 mask_in_ptr, det_mask_stride,
-                                pc, gpu_input_buf, in_frame->stride, &mask_up))
+                                pc, gpu_input_buf, gpu_input_stride, &mask_up))
         return release_unused(host, out);
 
     out->sequence = in_frame->sequence;
