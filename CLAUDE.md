@@ -8,17 +8,20 @@
 
 ## Project Overview
 
-A curated set of **real** [Speculor](https://speculor.app) plugins, pulled from
-Speculor's own plugin set and trimmed to the subset that builds against nothing
-but the public SDK bundle. They collectively exercise every `SpcDataType` but
+A curated set of **real** [Speculor](https://speculor.app) plugins, nine of them
+pulled from Speculor's own plugin set and trimmed to the subset that builds
+against nothing but the public SDK bundle (`threshold_event`, `clock_probe`,
+`uplink_sink` and `udp_scalar_source` exist only here). They collectively
+exercise every `SpcDataType` but
 `SPC_DATA_PACKET` (frame, scalar, signal, table, JSON, control) plus GPU
 compute, the event stream (`emit_event`), the host's disciplined clock
-(`host->time`), and replay-safe / license-gated nodes — and two of them chain
-into runnable pipelines (see README). Each one is written against the plugin
+(`host->time`), and replay-safe / license-gated nodes — and six of them chain
+into two runnable pipelines (see README). Each one is written against the plugin
 boundary itself, `speculor/plugin.h`, so a reader can match every function in
 it to a slot of `SpcPlugin`. Built against the
 [Speculor SDK bundle](https://github.com/speculor-app/speculor-sdk-dist/releases)
-(source: private `speculor-sdk`), **SDK 1.0.0** or later (plugin ABI 1).
+(source: private `speculor-sdk`), **SDK 1.0.0** or later; the README says which
+SDK goes with which Speculor release.
 
 ## Directory Structure
 
@@ -40,7 +43,7 @@ examples/
     shaders/          #   wmv_compute.comp
 tests/
   conformance_runner.cpp  # SDK conformance against one plugin named on argv[1]
-  bbox_display_runner.cpp # behaviour: what bbox_display draws on each pixel format
+  bbox_display_runner.cpp # behaviour: what bbox_display draws on six pixel formats
   wmv_bgs_runner.cpp      # behaviour: wmv_bgs's CPU path
   CMakeLists.txt          # one add_test per example
 templates/
@@ -62,7 +65,7 @@ templates/
 ### Build Commands
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/path/to/SpeculorSDK-<ver>-<platform>
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/path/to/SpeculorSDK-<ver>-<platform>
 cmake --build build
 ```
 
@@ -78,7 +81,7 @@ application's `plugins/` directory.
 | `spc_add_plugin(name SOURCES ...)` | Defines the shared-lib plugin target; links `SpeculorSDK::speculor_sdk`, adds SDK includes, routes output to `SPC_PLUGIN_OUTPUT_DIR`. Does **not** auto-link OpenCV/spclib. |
 | `${OpenCV_LIBS}` / `${OpenCV_INCLUDE_DIRS}` | Link/include OpenCV (image plugins). No `OpenCV::core`-style targets exist. |
 | `SpeculorSDK::spclib` | CV library: BGS, blob detection, optical flow, SORT tracking, video I/O. |
-| `SpeculorSDK::speculor_gpu` | Vulkan GPU runtime (linked via `spc_enable_gpu`). |
+| `SpeculorSDK::speculor_gpu_plugin` | A GPU plugin's Vulkan helpers, working on the device the host lends (linked via `spc_enable_gpu`). |
 | `SPC_VULKAN_FOUND`, `SPC_GLSLANG_VALIDATOR` | Gate GPU builds; `spc_add_gpu_shaders` needs both. |
 | `spc_enable_gpu(t)` / `spc_add_gpu_shaders(t SHADERS ...)` | Enable GPU + compile `shaders/*.comp` → embedded SPIR-V headers. |
 
@@ -88,10 +91,10 @@ application's `plugins/` directory.
 |---------------------|-----------------------------|----------------------------------|
 | Example directories | snake_case (= plugin id)    | `scalar_source/`, `wmv_bgs/`     |
 | Main source file    | `{name}_plugin.cpp`         | `pattern_source_plugin.cpp`      |
-| State struct        | PascalCase + `State`        | `WmvState`, `BlobState`          |
+| State struct        | PascalCase + `State`        | `WmvBgsState`, `BlobDetectState` |
 | GPU pipeline        | `{name}_gpu_pipeline.h/cpp` | `wmv_gpu_pipeline.h`             |
 | Shader files        | snake_case `.comp`          | `wmv_compute.comp`               |
-| Member variables    | snake_case + trailing `_`   | `pipeline_`, `ctx_`              |
+| Member variables    | snake_case + trailing `_`   | `desc_set_`, `frame_count_`      |
 | Constants/macros    | UPPER_SNAKE_CASE            | `SPC_HAS_VULKAN`                 |
 | Namespaces          | lowercase                   | `spc::`, `spc::gpu::`            |
 | Header guards       | `#pragma once`              |                                  |

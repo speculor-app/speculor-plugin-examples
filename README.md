@@ -1,19 +1,23 @@
 # Speculor Plugin Examples
 
 Real, buildable example plugins for [Speculor](https://speculor.app) — the
-real-time multi-camera / signal-processing platform. Every example here is an
-actual plugin pulled from Speculor's own plugin set, trimmed to the subset that
-builds against nothing but the public SDK. Together they exercise **every
-Speculor data type** but compressed packets (frames, scalars, signals, tables,
-JSON, control commands) plus GPU compute, the event stream, the host's
-disciplined clock, and replay-safe / license-gated nodes — and two of them
-chain into complete pipelines you can wire up in the app.
+real-time multi-camera / signal-processing platform. Nine of them are actual
+plugins pulled from Speculor's own plugin set, trimmed to the subset that builds
+against nothing but the public SDK; `threshold_event`, `clock_probe`,
+`uplink_sink` and `udp_scalar_source` exist only here. Together they exercise
+**every Speculor data type** but compressed packets (frames, scalars, signals,
+tables, JSON, control commands) plus GPU compute, the event stream, the host's
+disciplined clock, and replay-safe / license-gated nodes — and six of them
+chain into two complete pipelines you can wire up in the app.
 
 Each example is written against the plugin boundary itself, the C header
 `speculor/plugin.h`: every function in an example fills a slot of `SpcPlugin`,
 and every call to the engine goes through the `SpcHost` the engine hands the
-plugin. They need **SDK 1.0.0** or later (plugin ABI 1), and a plugin built
-with it loads in Speculor 0.32.0 and later.
+plugin.
+
+They build with **SDK 1.0.0** or later. Speculor loads only plugins of its own
+plugin ABI, so take the SDK that matches yours: **1.2.0** for Speculor 0.32.0
+and 0.33.0 (ABI 1), **2.0.0** for the releases after them (ABI 2).
 
 ## Quick Start
 
@@ -27,7 +31,7 @@ with it loads in Speculor 0.32.0 and later.
 2. **Build the examples**, pointing `CMAKE_PREFIX_PATH` at the extracted folder:
 
    ```bash
-   cmake -S . -B build -G Ninja \
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
      -DCMAKE_PREFIX_PATH=/path/to/SpeculorSDK-<version>-Linux-x86_64
    cmake --build build
    ```
@@ -35,13 +39,13 @@ with it loads in Speculor 0.32.0 and later.
    On Windows (from a Developer PowerShell / `vcvarsall x64` shell):
 
    ```powershell
-   cmake -S . -B build -G Ninja `
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
      -DCMAKE_PREFIX_PATH=C:\path\to\SpeculorSDK-<version>-Windows-x64
    cmake --build build
    ```
 
    > **Linux note:** examples that link `spclib` (here: `blob_detect`,
-   > `bbox_display`, `wmv_bgs`) pull in the SDK's FFmpeg, which is built with
+   > `wmv_bgs`) pull in the SDK's FFmpeg, which is built with
    > VA-API hardware acceleration. Install the VA-API/DRM system libraries
    > before building:
    > ```bash
@@ -49,17 +53,20 @@ with it loads in Speculor 0.32.0 and later.
    > ```
 
 3. **Copy the built plugins** from `build/plugins/` into Speculor's `plugins/`
-   directory and restart the app — they'll appear in the node palette.
+   directory and restart the app — they'll appear in the **Modules** dock.
+   Speculor loads one plugin per id and ships the nine that come from its own
+   plugin set, so give your copy of one of those an id of its own first.
+   `uplink_sink` needs a Personal license or higher.
 
 ## Starting your own plugin
 
 Copy [`templates/standalone-plugin/`](templates/standalone-plugin) — a complete project with a plugin, a `CMakeLists.txt` and a conformance test.
 
-Everything under `examples/` is a child of one parent CMake project, so those `CMakeLists.txt` files are one line each and are **not** what you would write on your own. The template is standalone, and CI configures it separately against the published bundle, so it also proves an extracted bundle can build a plugin with nothing else installed.
+Everything under `examples/` is a child of one parent CMake project, so those `CMakeLists.txt` files only define a target and are **not** what you would write on your own. The template is standalone, and CI configures it separately against the published bundle, so it also proves an extracted bundle can build a plugin with nothing else installed.
 
 ## Examples
 
-Simplest first. The ⭐ rows form the pipelines described below.
+Simplest first. The ⭐ rows form the motion detection pipeline described below.
 
 | Example | In → Out | Data types | Dependencies | Concepts |
 |---------|----------|-----------|--------------|----------|
@@ -105,7 +112,7 @@ Speculor connects nodes with a small set of typed data (`SpcDataType` in
 | Type | Use for | Produced by | Consumed by |
 |------|---------|-------------|-------------|
 | `SPC_DATA_FRAME` | Video / image frames | pattern_source, blob_detect, bbox_display, wmv_bgs | wmv_bgs, blob_detect, bbox_display |
-| `SPC_DATA_SCALAR` | Single typed numeric/bool values | scalar_source, logic_gate | logic_gate, threshold_event, uplink_sink |
+| `SPC_DATA_SCALAR` | Single typed numeric/bool values | scalar_source, logic_gate, udp_scalar_source | logic_gate, threshold_event, uplink_sink |
 | `SPC_DATA_SIGNAL` | High-throughput sample streams (audio / RF) | wave_gen | audio_analyzer |
 | `SPC_DATA_TABLE` | Schema-described binary tables (hot path) | system_stats, audio_analyzer, blob_detect | bbox_display |
 | `SPC_DATA_JSON` | JSON metadata (cold path) | system_stats, clock_probe | — |
@@ -182,11 +189,12 @@ SPC_EXPORT_PLUGIN(
 **Lifecycle and threads.** `start(host, values)` makes an instance when the node
 starts and returns it, or null after logging why; `stop(instance)` tears it down,
 and nothing is called on it afterwards. The engine calls an instance one call at
-a time, `process`, `params_changed` and the others on the node's own thread, so
-its state needs no lock. The exception is `interrupt`, which comes from another
-thread before `stop()`, while a `process()` may be running: it sets flags and
-cuts blocking I/O, nothing more (see `udp_scalar_source`). `param_rules` and
-`list_options` take no instance at all.
+a time, `start` and `stop` on an engine thread, `process`, `params_changed` and
+the others on the node's own thread, so its state needs no lock. The exception
+is `interrupt`, which comes from another thread before `stop()`, while a
+`process()` may be running: it sets flags and cuts blocking I/O, nothing more
+(see `udp_scalar_source`). `param_rules` and `list_options` take no instance at
+all.
 
 **Parameters.** The host holds every value: it checks a new one against the
 declaration, saves it with the project and shows it. The plugin gets all of
@@ -274,7 +282,7 @@ plugin as shown above.
 `tests/` runs the SDK's conformance checks against every example, and is meant to be copied into your own project:
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/path/to/SpeculorSDK-<version>-...
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/path/to/SpeculorSDK-<version>-...
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
@@ -291,7 +299,7 @@ Register **one `add_test` per plugin** — ctest then names the plugin that brok
 
 `run_conformance()` loads the plugin the way the host does, through the exported `spc_plugin`, and checks it answers the ABI honestly: the `abi` number and the slots every plugin has (`info`, `start`, `stop`), the node info's shape, parameter ids unique and defaults inside their own ranges, `start()` and `stop()` twice in a row, `process()` on a worker thread returning once `interrupt()` has run, table outputs lent by the host only, and each parameter set to its own default.
 
-That is the floor, not the goal. It proves your plugin loads and is ABI-honest — never that it works. For that, drive it with `FakeHost` (an `SpcHost` stand-in with a frame pool, lent tables, captured logs and a controllable clock) and assert on what `process()` produces. Hand `PluginUnderTest` the host with `set_host_services(fake.services())` before `start()`: `start()` gets it, as it gets the engine's. `tests/bbox_display_runner.cpp` does that for `bbox_display`: it feeds the node a table and a frame of each pixel format and checks the pixels it draws. `tests/wmv_bgs_runner.cpp` does it for `wmv_bgs`'s CPU path.
+That is the floor, not the goal. It proves your plugin loads and is ABI-honest — never that it works. For that, drive it with `FakeHost` (an `SpcHost` stand-in with a frame pool, lent tables, captured logs and a controllable clock) and assert on what `process()` produces. Hand `PluginUnderTest` the host with `set_host_services(fake.services())` before `start()`: `start()` gets it, as it gets the engine's. `tests/bbox_display_runner.cpp` does that for `bbox_display`: it feeds the node a table and frames of six pixel formats and checks the pixels it draws. `tests/wmv_bgs_runner.cpp` does it for `wmv_bgs`'s CPU path.
 
 ## Key APIs
 
