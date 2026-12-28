@@ -20,6 +20,8 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+Once your plugin links a library of the bundle, such as OpenCV, put the SDK's `bin` on `PATH` on Windows, or its `lib` on `LD_LIBRARY_PATH` on Linux, before `ctest`: the plugin under test loads it from there.
+
 The bundle is self-contained — it ships its own OpenCV, FFmpeg, Vulkan and spclib — so nothing else needs installing. This directory is configured separately in CI precisely to keep that true: if a bundle ever stopped being able to build a plugin on its own, this is what fails.
 
 The built plugin is `build/my_plugin.dll` on Windows and, with SDK 2.0.0 and earlier, `build/RUNTIME_OUTPUT_DIRECTORY/my_plugin.so` on Linux. `-DSPC_PLUGIN_OUTPUT_DIR=<folder>` puts it in a folder of your choice. Drop it into Speculor's plugin directory to load it.
