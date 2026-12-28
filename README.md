@@ -287,6 +287,8 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+A plugin under test loads the libraries it links from the SDK, so put the SDK's `bin` on `PATH` on Windows, or its `lib` on `LD_LIBRARY_PATH` on Linux, before `ctest`.
+
 The harness ships in the bundle at `include/speculor_common/testing/`, so there is nothing extra to install. `spc_add_plugin_test` builds the runner and puts those headers on the include path:
 
 ```cmake
