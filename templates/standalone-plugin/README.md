@@ -2,27 +2,27 @@
 
 A complete, buildable plugin project. Copy this directory, rename `my_plugin`, and edit `process()`.
 
-Everything under [`examples/`](../../examples) is a child of one parent CMake project, so those `CMakeLists.txt` files are a single line each — not what you would write on your own. This one is standalone: it has its own `project()` and finds the SDK through `CMAKE_PREFIX_PATH`, which is the shape a real plugin project takes.
+Everything under [`examples/`](../../examples) is a child of one parent CMake project, so those `CMakeLists.txt` files only define a target — not what you would write on your own. This one is standalone: it has its own `project()` and finds the SDK through `CMAKE_PREFIX_PATH`, which is the shape a real plugin project takes.
 
 ## Build
 
 Download and extract a bundle from [speculor-sdk-dist releases](https://github.com/speculor-app/speculor-sdk-dist/releases), then point `CMAKE_PREFIX_PATH` at the extracted folder:
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/path/to/SpeculorSDK-<version>-Linux-x86_64
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/path/to/SpeculorSDK-<version>-Linux-x86_64
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
 ```powershell
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="C:\path\to\SpeculorSDK-<version>-Windows-x64"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="C:\path\to\SpeculorSDK-<version>-Windows-x64"
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
 The bundle is self-contained — it ships its own OpenCV, FFmpeg, Vulkan and spclib — so nothing else needs installing. This directory is configured separately in CI precisely to keep that true: if a bundle ever stopped being able to build a plugin on its own, this is what fails.
 
-The built plugin lands in `build/` as `my_plugin.so` / `my_plugin.dll`. Drop it into Speculor's plugin directory to load it.
+The built plugin is `build/my_plugin.dll` on Windows and, with SDK 2.0.0 and earlier, `build/RUNTIME_OUTPUT_DIRECTORY/my_plugin.so` on Linux. `-DSPC_PLUGIN_OUTPUT_DIR=<folder>` puts it in a folder of your choice. Drop it into Speculor's plugin directory to load it.
 
 ## What it shows
 
@@ -34,4 +34,4 @@ The built plugin lands in `build/` as `my_plugin.so` / `my_plugin.dll`. Drop it 
 
 **A conformance test, in the same project.** `conformance_runner.cpp` loads the built plugin through its exported `spc_plugin` and checks it answers the ABI honestly. Keep it: it is the cheapest possible check that your plugin is loadable, and it costs one file. It proves nothing about whether your filter is *correct* — for that, drive the plugin with `FakeHost` and assert on what `process()` produces.
 
-The template needs SDK 1.0.0 or later.
+The template needs SDK 1.0.0 or later. Speculor loads only plugins of its own plugin ABI: take SDK 1.2.0 for Speculor 0.32.0 and 0.33.0, and SDK 2.0.0 for the releases after them.
