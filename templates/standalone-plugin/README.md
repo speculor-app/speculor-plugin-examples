@@ -24,7 +24,7 @@ Once your plugin links a library of the bundle, such as OpenCV, put the SDK's `b
 
 The bundle is self-contained — it ships its own OpenCV, FFmpeg, Vulkan and spclib — so nothing else needs installing. This directory is configured separately in CI precisely to keep that true: if a bundle ever stopped being able to build a plugin on its own, this is what fails.
 
-The built plugin is `build/my_plugin.dll` on Windows and, with SDK 2.0.0 and earlier, `build/RUNTIME_OUTPUT_DIRECTORY/my_plugin.so` on Linux. `-DSPC_PLUGIN_OUTPUT_DIR=<folder>` puts it in a folder of your choice. Drop it into Speculor's plugin directory to load it.
+The built plugin is `build/my_plugin.dll` on Windows and `build/my_plugin.so` on Linux, or `build/RUNTIME_OUTPUT_DIRECTORY/my_plugin.so` there with SDK 2.0.0 and earlier. `-DSPC_PLUGIN_OUTPUT_DIR=<folder>` puts it in a folder of your choice. Drop it into Speculor's plugin directory to load it.
 
 ## What it shows
 
@@ -36,4 +36,4 @@ The built plugin is `build/my_plugin.dll` on Windows and, with SDK 2.0.0 and ear
 
 **A conformance test, in the same project.** `conformance_runner.cpp` loads the built plugin through its exported `spc_plugin` and checks it answers the ABI honestly. Keep it: it is the cheapest possible check that your plugin is loadable, and it costs one file. It proves nothing about whether your filter is *correct* — for that, drive the plugin with `FakeHost` and assert on what `process()` produces.
 
-The template needs SDK 1.0.0 or later. Speculor loads only plugins of its own plugin ABI: take SDK 1.2.0 for Speculor 0.32.0 and 0.33.0, and SDK 2.0.0 for the releases after them.
+The template needs SDK 1.0.0 or later. Speculor loads only plugins of its own plugin ABI: take SDK 1.2.0 for Speculor 0.32.0 and 0.33.0, and the latest 2.x for the releases after them.

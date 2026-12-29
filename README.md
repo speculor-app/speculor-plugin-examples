@@ -17,7 +17,7 @@ plugin.
 
 They build with **SDK 1.0.0** or later. Speculor loads only plugins of its own
 plugin ABI, so take the SDK that matches yours: **1.2.0** for Speculor 0.32.0
-and 0.33.0 (ABI 1), **2.0.0** for the releases after them (ABI 2).
+and 0.33.0 (ABI 1), the latest **2.x** for the releases after them (ABI 2).
 
 ## Quick Start
 
